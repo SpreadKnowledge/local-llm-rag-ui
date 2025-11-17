@@ -280,8 +280,21 @@ def main():
 
     # これまでのメッセージを表示
     for msg in st.session_state.messages:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
+        role = msg.get("role")
+
+        # 通常の user / assistant メッセージ
+        if role in ("user", "assistant"):
+            with st.chat_message(role):
+                st.markdown(msg.get("content", ""))
+
+        # 保存済みソースを表示する専用メッセージ
+        elif role == "sources" and show_sources:
+            sources = msg.get("sources", [])
+            if sources:
+                with st.expander("📁 参照した文書"):
+                    for i, s in enumerate(sources, start=1):
+                        st.markdown(f"**[{i}] {s.get('source', 'unknown')}**")
+                        st.code(s.get("snippet", "")[:400])
 
     # ユーザー入力
     user_input = st.chat_input("質問を入力して Enter ...")
@@ -312,14 +325,37 @@ def main():
                 answer, docs = rag_answer(user_input, k=top_k)
                 st.markdown(answer)
 
-                if show_sources and docs:
-                    with st.expander("📁 参照した文書"):
-                        for i, d in enumerate(docs, start=1):
-                            st.markdown(f"**[{i}] {d.metadata.get('source', 'unknown')}**")
-                            st.code(d.page_content[:400])
+                # docs から保存用のソース情報を作る
+                sources_payload = []
+                if docs:
+                    for d in docs:
+                        sources_payload.append(
+                            {
+                                "source": d.metadata.get("source", "unknown"),
+                                "snippet": d.page_content[:400],
+                            }
+                        )
 
-        # 応答を履歴に追加して保存
+                # 画面にも即表示
+                if show_sources and sources_payload:
+                    with st.expander("📁 参照した文書"):
+                        for i, s in enumerate(sources_payload, start=1):
+                            st.markdown(f"**[{i}] {s['source']}**")
+                            st.code(s["snippet"])
+
+        # 応答テキストを履歴に追加
         st.session_state.messages.append({"role": "assistant", "content": answer})
+
+        # ソースも履歴として保存（ある場合だけ）
+        if sources_payload:
+            st.session_state.messages.append(
+                {
+                    "role": "sources",
+                    "sources": sources_payload,
+                }
+            )
+
+        # まとめて保存
         save_chat(
             st.session_state.current_chat_id,
             st.session_state.current_chat_title,
