@@ -134,6 +134,15 @@ def rag_answer(query: str, k: int = 5):
 以下のコンテキストと質問に基づいて、日本語で丁寧に回答してください。
 コンテキストに情報がない場合は「わからない」と答えてください。
 
+特に次のルールを守ってください：
+- 箇条書きは Markdown の「-」や「1.」を使って書く
+- 表形式の情報は Markdown テーブル記法で書く
+  （例）
+  | 項目 | 注意点 | 目的 |
+  | --- | --- | --- |
+  | ～ | ～ | ～ |
+- HTMLタグ（<br> など）やタブ文字は使わない
+
 # コンテキスト
 {context}
 
@@ -187,6 +196,17 @@ def generate_chat_title_from_messages(messages: list) -> str:
         # 失敗したら、純粋に先頭20文字を使う
         return first_user if len(first_user) <= 20 else first_user[:20] + "…"
 
+# ====== 表示機能 ======
+
+def normalize_text(text: str) -> str:
+    """LLM出力内の簡単なHTML改行タグを実際の改行に変換する"""
+    if not isinstance(text, str):
+        return ""
+    return (
+        text.replace("<br>", "\n")
+            .replace("<br/>", "\n")
+            .replace("<br />", "\n")
+    )
 
 # ====== Streamlit アプリ本体 ======
 
@@ -201,7 +221,6 @@ def main():
 
     # ---- セッション初期化 ----
     if "current_chat_id" not in st.session_state:
-        # 最初の起動時は新規チャットを1つ作る
         create_new_chat()
 
     if "messages" not in st.session_state:
@@ -218,7 +237,7 @@ def main():
                 }
             ]
 
-    # ---- サイドバー（ChatGPT風 左側）----
+    # ---- サイドバー ----
     with st.sidebar:
         st.title("設定")
 
@@ -233,12 +252,10 @@ def main():
         st.markdown("---")
         st.subheader("チャット履歴")
 
-        # 新しいチャット
         if st.button("＋ 新しいチャット", use_container_width=True):
             create_new_chat()
             st.rerun()
 
-        # 既存チャット一覧
         chats = list_chats()
         if chats:
             id_to_title = {c["id"]: c.get("title", c["id"]) for c in chats}
@@ -257,7 +274,6 @@ def main():
                 label_visibility="collapsed",
             )
 
-            # 別のチャットが選ばれたらロード
             if selected_id != st.session_state.current_chat_id:
                 chat = load_chat(selected_id)
                 if chat:
@@ -267,27 +283,24 @@ def main():
                     st.session_state.messages = chat.get("messages", [])
                     st.rerun()
 
-            # 選択中チャットの削除ボタン
             if st.button("🗑 選択中のチャットを削除", use_container_width=True):
                 delete_chat(st.session_state.current_chat_id)
                 st.rerun()
         else:
             st.caption("まだ保存されたチャットはありません。")
 
-    # ---- メインエリア（ChatGPT風 UI）----
+    # ---- メインエリア ----
     st.title("Local RAG Chat")
     st.caption("ローカルファイル + Ollama で Q&A")
 
-    # これまでのメッセージを表示
+    # メッセージ表示
     for msg in st.session_state.messages:
         role = msg.get("role")
 
-        # 通常の user / assistant メッセージ
         if role in ("user", "assistant"):
             with st.chat_message(role):
-                st.markdown(msg.get("content", ""))
+                st.markdown(normalize_text(msg.get("content", "")))
 
-        # 保存済みソースを表示する専用メッセージ
         elif role == "sources" and show_sources:
             sources = msg.get("sources", [])
             if sources:
@@ -296,19 +309,20 @@ def main():
                         st.markdown(f"**[{i}] {s.get('source', 'unknown')}**")
                         st.code(s.get("snippet", "")[:400])
 
-    # ユーザー入力
+    # ---- 入力受付 ----
     user_input = st.chat_input("質問を入力して Enter ...")
 
     if user_input:
-        # この時点のメッセージ + 今回の user 発話 を仮の messages としてタイトル生成に使う
+
+        # ★ 修正ポイント：必ず sources_payload を用意しておく
+        sources_payload = []
+
         temp_messages = st.session_state.messages + [{"role": "user", "content": user_input}]
 
-        # タイトルがまだデフォルトなら、自動生成する
         if st.session_state.get("current_chat_title", "新しいチャット") == "新しいチャット":
             new_title = generate_chat_title_from_messages(temp_messages)
             st.session_state.current_chat_title = new_title
 
-        # ユーザーメッセージを履歴に追加
         st.session_state.messages.append({"role": "user", "content": user_input})
         save_chat(
             st.session_state.current_chat_id,
@@ -319,14 +333,13 @@ def main():
         with st.chat_message("user"):
             st.markdown(user_input)
 
-        # アシスタントの応答
+        # ---- RAG回答 ----
         with st.chat_message("assistant"):
             with st.spinner("検索＆回答生成中..."):
                 answer, docs = rag_answer(user_input, k=top_k)
+                answer = normalize_text(answer)
                 st.markdown(answer)
 
-                # docs から保存用のソース情報を作る
-                sources_payload = []
                 if docs:
                     for d in docs:
                         sources_payload.append(
@@ -336,17 +349,15 @@ def main():
                             }
                         )
 
-                # 画面にも即表示
                 if show_sources and sources_payload:
                     with st.expander("📁 参照した文書"):
                         for i, s in enumerate(sources_payload, start=1):
                             st.markdown(f"**[{i}] {s['source']}**")
                             st.code(s["snippet"])
 
-        # 応答テキストを履歴に追加
+        # 応答メッセージ保存
         st.session_state.messages.append({"role": "assistant", "content": answer})
 
-        # ソースも履歴として保存（ある場合だけ）
         if sources_payload:
             st.session_state.messages.append(
                 {
@@ -355,16 +366,13 @@ def main():
                 }
             )
 
-        # まとめて保存
         save_chat(
             st.session_state.current_chat_id,
             st.session_state.current_chat_title,
             st.session_state.messages,
         )
 
-        # タイトル変更やメッセージ保存をサイドバーに即反映させる
         st.rerun()
-
 
 if __name__ == "__main__":
     main()
